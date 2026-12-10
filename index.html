@@ -153,9 +153,16 @@
     .slideshow-slides {
       cursor: grab;
       user-select: none;
+      touch-action: pan-y; /* allow vertical page scroll, handle horizontal ourselves */
     }
     .slideshow-slides:active {
       cursor: grabbing;
+    }
+    /* Prevent the browser's native image drag and text selection */
+    .slideshow-slides img {
+      -webkit-user-drag: none;
+      user-select: none;
+      pointer-events: none; /* clicks pass through to the container */
     }
   </style>
 
@@ -590,15 +597,21 @@
       const playPauseBtn = document.getElementById('playPauseBtn');
       const playPauseIcon = playPauseBtn.querySelector('i');
 
+      // Prevent native image dragging (main cause of phantom slides on click)
+      slides.querySelectorAll('img').forEach(img => img.setAttribute('draggable', 'false'));
+
       let currentIndex = 0;
       let autoPlayInterval;
       let isPlaying = false;
 
-      // Drag support variables
-      let isDragging = false;
+      // Drag state
+      let isDragging = false;   // pointer is down
+      let isMoving = false;     // a real drag has been detected
       let startX = 0;
+      let startY = 0;
       let currentX = 0;
-      let startTranslate = 0;
+      const MOVE_THRESHOLD = 10;  // px: below this it's a click/tap, not a drag
+      const SWIPE_THRESHOLD = 50; // px: drag distance needed to change slide
 
       function updateSlidePosition() {
         slides.style.transform = `translateX(-${currentIndex * 100}%)`;
@@ -616,49 +629,81 @@
       }
 
       // --- Drag functions ---
+      function getClientX(e) {
+        return e.type.indexOf('touch') === 0 ? e.touches[0].clientX : e.clientX;
+      }
+      function getClientY(e) {
+        return e.type.indexOf('touch') === 0 ? e.touches[0].clientY : e.clientY;
+      }
+
       function startDrag(e) {
-        if (e.type === 'mousedown' && e.button !== 0) return; // Only left mouse button
+        if (e.type === 'mousedown' && e.button !== 0) return;
         isDragging = true;
+        isMoving = false;
         startX = getClientX(e);
-        startTranslate = currentIndex;
-        slides.style.transition = 'none';
-        slides.style.cursor = 'grabbing';
-        e.preventDefault();
+        startY = getClientY(e);
+        currentX = startX;
       }
 
       function drag(e) {
         if (!isDragging) return;
         currentX = getClientX(e);
-        const deltaX = currentX - startX;
-        const offset = startTranslate * 100 - deltaX / window.innerWidth * 100;
+        const dx = currentX - startX;
+        const dy = getClientY(e) - startY;
+
+        // Wait until movement exceeds the threshold: taps/clicks do nothing
+        if (!isMoving) {
+          if (Math.abs(dx) < MOVE_THRESHOLD && Math.abs(dy) < MOVE_THRESHOLD) return;
+          // It's a horizontal drag: activate it (only if mostly horizontal)
+          if (Math.abs(dx) > Math.abs(dy)) {
+            isMoving = true;
+            slides.style.transition = 'none';
+            slides.style.cursor = 'grabbing';
+          } else {
+            // Vertical movement: cancel drag (let the page scroll)
+            isDragging = false;
+            return;
+          }
+        }
+        e.preventDefault(); // Only prevent default once a real drag started
+
+        const offset = currentIndex * 100 - dx / slides.offsetWidth * 100;
         slides.style.transform = `translateX(-${offset}%)`;
-        e.preventDefault();
       }
 
       function endDrag(e) {
         if (!isDragging) return;
         isDragging = false;
+
+        if (!isMoving) {
+          // Simple click/tap: do nothing (restores normal behavior)
+          return;
+        }
+
         slides.style.cursor = 'grab';
-        slides.style.transition = 'transform 0.3s ease';
+        const dx = currentX - startX;
 
-        const deltaX = currentX - startX;
-        const threshold = 50; // Minimum pixels to trigger slide change
-
-        if (Math.abs(deltaX) > threshold) {
-          if (deltaX > 0) {
-            prevSlide();
-          } else {
+        if (Math.abs(dx) > SWIPE_THRESHOLD) {
+          if (dx < 0) {
             nextSlide();
+          } else {
+            prevSlide();
           }
         } else {
-          // Return to the original position if drag was too small
-          updateSlidePosition();
+          updateSlidePosition(); // snap back
         }
-        e.preventDefault();
-      }
 
-      function getClientX(e) {
-        return e.type.includes('mouse') ? e.clientX : e.touches[0].clientX;
+        // Swallow the click that follows a drag so links/captions don't fire
+        const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        slides.addEventListener('click', swallow, { capture: true, once: true });
+        }
+
+        function cancelDrag() {
+        isDragging = false;
+        if (isMoving) {
+        isMoving = false;
+        updateSlidePosition(); // snap back if interrupted (e.g., touchcancel)
+        }
       }
 
       // --- Event Listeners ---
@@ -666,12 +711,13 @@
       slides.addEventListener('mousedown', startDrag);
       slides.addEventListener('mousemove', drag);
       slides.addEventListener('mouseup', endDrag);
-      slides.addEventListener('mouseleave', endDrag);
+      slides.addEventListener('mouseleave', cancelDrag);
 
       // Touch events
-      slides.addEventListener('touchstart', startDrag, { passive: false });
+      slides.addEventListener('touchstart', startDrag, { passive: true });
       slides.addEventListener('touchmove', drag, { passive: false });
       slides.addEventListener('touchend', endDrag);
+      slides.addEventListener('touchcancel', cancelDrag);
 
       // Button events
       nextBtn.addEventListener('click', nextSlide);
